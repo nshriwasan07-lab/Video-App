@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ऑटो वीडियो एडिटर</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1f7;--card:#fff;--ink:#17213a;--line:#c5cddd;--go:#4b36c9}
+@media(prefers-color-scheme:dark){:root{--bg:#121726;--card:#1c2338;--ink:#edf0fa;--line:#3a4462;--go:#8d7bff}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;max-width:520px;margin-inline:auto}
+h1{font-size:1.6rem;margin:0 0 12px}
+label{display:block;margin:12px 0 4px}
+input,select,textarea,button{width:100%;box-sizing:border-box;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px}
+button{margin-top:12px;background:var(--go);color:#fff;border:0;font-weight:700}
+button:disabled{opacity:.5}
+canvas{width:100%;max-height:70vh;object-fit:contain;background:#000;margin-top:12px}
+#v{position:fixed;width:2px;height:2px;opacity:0}
+a{color:var(--go)}
+</style>
+</head>
+<body>
+<h1>ऑटो वीडियो एडिटर</h1>
+<label for="file">वीडियो चुनें (पहली बार 1 मिनट से छोटा)</label>
+<input type="file" id="file" accept="video/*">
+<label for="lang">वीडियो की भाषा</label>
+<select id="lang"><option value="hindi">हिंदी</option><option value="english">English</option></select>
+<label for="style">स्टाइल</label>
+<select id="style"><option value="game">गेमिंग</option><option value="study">पढ़ाई</option><option value="vlog">व्लॉग</option></select>
+<label for="title">शुरू का टाइटल</label>
+<input id="title" placeholder="जैसे: आज का मैच">
+<button id="auto">कैप्शन बनाएँ</button>
+<label for="caps">कैप्शन (शुरू | खत्म | शब्द) — गलती यहीं ठीक करें</label>
+<textarea id="caps" rows="6" placeholder="0 | 2.5 | नमस्ते दोस्तों"></textarea>
+<canvas id="c" width="720" height="1280"></canvas>
+<button id="play">प्रीव्यू देखें</button>
+<button id="save">एडिट किया वीडियो बनाएँ</button>
+<p id="msg" role="status"></p>
+<video id="v" playsinline></video>
+<script>
+const $=id=>document.getElementById(id), v=$('v'), c=$('c'), x=c.getContext('2d');
+const msg=t=>$('msg').textContent=t;
+const STYLES={
+ game:{filter:'saturate(1.5) contrast(1.2)',color:'#ffe600',zoom:.12},
+ study:{filter:'brightness(1.05)',color:'#ffffff',zoom:.03},
+ vlog:{filter:'saturate(1.2) sepia(.15)',color:'#ffd1dc',zoom:.06}
+};
+let file, actx, dest, asr, rec;
+
+$('file').onchange=e=>{
+ file=e.target.files[0]; if(!file)return;
+ v.src=URL.createObjectURL(file);
+ v.onloadeddata=()=>{
+  const k=Math.min(1,1280/Math.max(v.videoWidth,v.videoHeight));
+  c.width=Math.round(v.videoWidth*k); c.height=Math.round(v.videoHeight*k);
+  draw(); msg('वीडियो तैयार है');
+ };
+};
+
+$('auto').onclick=async()=>{
+ if(!file)return msg('पहले वीडियो चुनें');
+ $('auto').disabled=true;
+ try{
+  msg('AI मॉडल डाउनलोड हो रहा है, पहली बार समय लगेगा…');
+  if(!asr){
+   const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.1');
+   asr=await pipeline('automatic-speech-recognition','Xenova/whisper-base',{dtype:'q8'});
+  }
+  msg('आवाज़ सुनकर कैप्शन बन रहे हैं…');
+  const a=new AudioContext({sampleRate:16000});
+  const buf=await a.decodeAudioData(await file.arrayBuffer());
+  const out=await asr(buf.getChannelData(0),{language:$('lang').value,task:'transcribe',return_timestamps:true,chunk_length_s:30,stride_length_s:5});
+  a.close();
+  $('caps').value=out.chunks.map(s=>`${s.timestamp[0].toFixed(1)} | ${(s.timestamp[1]??buf.duration).toFixed(1)} | ${s.text.trim()}`).join('\n');
+  msg('कैप्शन बन गए। पढ़कर गलती ठीक करें।');
+ }catch(err){msg('कैप्शन नहीं बने: '+err.message+' — आप ऊपर खुद लिख सकते हैं।');}
+ $('auto').disabled=false;
+};
+
+function text(str,y,size,color){
+ x.font=`900 ${size}px system-ui`; x.textAlign='center'; x.lineJoin='round';
+ const lines=[]; let l='';
+ for(const w of str.split(' ')){
+  if(l && x.measureText(l+' '+w).width>c.width*.9){lines.push(l);l=w}else l=l?l+' '+w:w;
+ }
+ lines.push(l);
+ lines.forEach((s,i)=>{
+  const yy=y+(i-(lines.length-1)/2)*size*1.3;
+  x.lineWidth=size/5; x.strokeStyle='#000'; x.strokeText(s,c.width/2,yy);
+  x.fillStyle=color; x.fillText(s,c.width/2,yy);
+ });
+}
+
+function draw(){
+ const s=STYLES[$('style').value], t=v.currentTime, W=c.width, H=c.height, base=Math.min(W,H);
+ const cap=$('caps').value.split('\n').map(r=>r.split('|')).find(p=>p.length>2 && t>=+p[0] && t<+p[1]);
+ const age=cap? t-cap[0] : 9;
+ const z=1+(cap?s.zoom*Math.min(1,age*4):0);
+ x.filter=s.filter;
+ x.drawImage(v,(W-W*z)/2,(H-H*z)/2,W*z,H*z);
+ x.filter='none';
+ if(age<.15){x.fillStyle=`rgba(255,255,255,${(.15-age)*3})`;x.fillRect(0,0,W,H)}
+ if(cap) text(cap.slice(2).join('|').trim(), H*.78, base*.07*(1+Math.max(0,.2-age)*2), s.color);
+ if($('title').value && t<3){
+  x.globalAlpha=Math.min(1,(3-t)*2);
+  text($('title').value, H*.18-Math.max(0,.5-t)*H*.3, base*.1, s.color);
+  x.globalAlpha=1;
+ }
+}
+
+function loop(){ draw(); if(!v.paused && !v.ended) requestAnimationFrame(loop); }
+
+async function start(){
+ if(!actx){
+  actx=new AudioContext(); dest=actx.createMediaStreamDestination();
+  const src=actx.createMediaElementSource(v); src.connect(dest); src.connect(actx.destination);
+ }
+ await actx.resume(); v.currentTime=0; await v.play(); loop();
+}
+
+$('play').onclick=()=>{ if(!file)return msg('पहले वीडियो चुनें'); if(rec?.state==='recording')return; start(); };
+
+$('save').onclick=async()=>{
+ if(!file)return msg('पहले वीडियो चुनें');
+ $('save').disabled=true;
+ try{
+  await start(); v.pause(); v.currentTime=0;
+  const stream=c.captureStream(30);
+  dest.stream.getAudioTracks().forEach(a=>stream.addTrack(a));
+  const type=['video/mp4','video/webm'].find(m=>MediaRecorder.isTypeSupported(m));
+  const parts=[]; rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:5e6});
+  rec.ondataavailable=e=>parts.push(e.data);
+  rec.onstop=()=>{
+   const a=document.createElement('a');
+   a.href=URL.createObjectURL(new Blob(parts,{type}));
+   a.download='edited.'+(type.includes('mp4')?'mp4':'webm');
+   a.textContent='वीडियो डाउनलोड करें';
+   msg(''); $('msg').append(a); $('save').disabled=false;
+  };
+  v.onended=()=>rec.stop();
+  rec.start(); await v.play(); loop();
+  msg('वीडियो बन रहा है। स्क्रीन चालू रखें और इसी पेज पर रहें।');
+ }catch(err){msg('वीडियो नहीं बना: '+err.message);$('save').disabled=false;}
+};
+['caps','title','style'].forEach(i=>$(i).oninput=()=>{if(file&&v.paused)draw()});
+</script>
+</body>
+</html>
